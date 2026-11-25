@@ -20,6 +20,7 @@ jobs:
           if [ "$(id -u)" -ne 0 ]; then prefix=(sudo); fi
           "${prefix[@]}" apt-get update
           "${prefix[@]}" apt-get install -y \
+            build-essential cmake pkg-config \
             libasound2-dev \
             libcurl4-openssl-dev \
             libfreetype-dev \
