@@ -1,5 +1,7 @@
 # Apertune
 
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+
 Apertune is a studio-grade chromatic tuner plugin for guitar and bass.
 
 Product target:
