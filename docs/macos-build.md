@@ -74,7 +74,7 @@ The script ends with a block like this:
 
 ```text
 Apertune macOS build receipt
-  version:   0.1.1
+  version:   0.1.1 (source tree: 0.1.1 @ 1a2b3c4)
   commit:    1a2b3c4
   dirty:     no
   built:     yes
@@ -87,6 +87,10 @@ Apertune macOS build receipt
   CLAP: <sha256>  (x86_64 arm64)
 ```
 
+`version` is read from the built bundles, `commit` and `dirty` from the provenance file the
+build writes next to the artefacts (`<build dir>/apertune-build-provenance`). With
+`--no-build` the receipt reports the provenance of the artefacts actually signed, or
+`unknown` if that file is missing; the current source tree is shown separately.
 `dirty: yes` means the working tree had uncommitted changes, so the build cannot be
 reproduced from the commit alone. The script exits non-zero if any build, test, signing or
 verification step fails, or if auval does not report success.
@@ -96,8 +100,10 @@ verification step fails, or if auval does not report success.
 **auval and the launchd domain.** AU validation must run in the logged-in GUI session's
 launchd domain, so the script calls `launchctl asuser "$(id -u)" auval -v aufx Aptn Bfst`.
 Over a non-GUI session (for example a remote shell) auval can print `AU VALIDATION
-SUCCEEDED` and then get killed during cold-open profiling. The script treats the printed
-success line as the verdict and notes the non-zero exit in the receipt. If auval cannot find
+SUCCEEDED` and then get killed during cold-open profiling. Only the final summary line
+counts (intermediate checks also print `* * PASS`): `AU VALIDATION FAILED` or a missing
+`AU VALIDATION SUCCEEDED` line is a failure; `AU VALIDATION SUCCEEDED` followed by a
+non-zero exit is accepted and the exit code is shown in the receipt. If auval cannot find
 the component at all, log in to the desktop session and re-run with `--no-build --install`.
 
 **Stale AU registry.** The script kills `AudioComponentRegistrar` after installing so macOS

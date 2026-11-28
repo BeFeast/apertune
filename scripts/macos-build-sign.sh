@@ -77,13 +77,13 @@ else
   [ "$SIGN_IDENTITY" != "-" ] || die "ad hoc signing requires the explicit --adhoc flag"
 fi
 
-VERSION="$(sed -n '/^project(Apertune/,/)/s/^[[:space:]]*VERSION[[:space:]]\{1,\}\([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)"
-[ -n "$VERSION" ] || VERSION="unknown"
-GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+SRC_VERSION="$(sed -n '/^project(Apertune/,/)/s/^[[:space:]]*VERSION[[:space:]]\{1,\}\([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)"
+[ -n "$SRC_VERSION" ] || SRC_VERSION="unknown"
+SRC_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
-  GIT_DIRTY="yes"
+  SRC_DIRTY="yes"
 else
-  GIT_DIRTY="no"
+  SRC_DIRTY="no"
 fi
 
 ARTEFACTS="$BUILD_DIR/Apertune_artefacts/Release"
@@ -91,6 +91,7 @@ ARTEFACTS="$BUILD_DIR/Apertune_artefacts/Release"
 BUNDLES="AU|AU|Apertune.component|Components
 VST3|VST3|Apertune.vst3|VST3
 CLAP|CLAP|Apertune.clap|CLAP"
+PROVENANCE_FILE="$BUILD_DIR/apertune-build-provenance"
 
 # --- build -----------------------------------------------------------------
 
@@ -108,14 +109,28 @@ if [ "$DO_BUILD" -eq 1 ]; then
 
   step "Run tests"
   ctest --test-dir "$BUILD_DIR" -C Release --output-on-failure
+
+  # Provenance of these artefacts, read back by later --no-build runs.
+  printf 'commit=%s\ndirty=%s\n' "$SRC_COMMIT" "$SRC_DIRTY" >"$PROVENANCE_FILE"
+  GIT_COMMIT="$SRC_COMMIT"
+  GIT_DIRTY="$SRC_DIRTY"
 else
   step "Skipping build (--no-build); using existing artefacts in $ARTEFACTS"
+  GIT_COMMIT="unknown"
+  GIT_DIRTY="unknown"
+  if [ -f "$PROVENANCE_FILE" ]; then
+    GIT_COMMIT="$(sed -n 's/^commit=//p' "$PROVENANCE_FILE" | head -n 1)"
+    GIT_DIRTY="$(sed -n 's/^dirty=//p' "$PROVENANCE_FILE" | head -n 1)"
+    [ -n "$GIT_COMMIT" ] || GIT_COMMIT="unknown"
+    [ -n "$GIT_DIRTY" ] || GIT_DIRTY="unknown"
+  fi
 fi
 
 # --- sign + verify -----------------------------------------------------------
 
 AUTHORITY=""
 SHA_LINES=""
+VERSION=""
 
 bundle_binary() {
   # $1 = bundle path; prints the main executable inside Contents/MacOS
@@ -158,6 +173,15 @@ while IFS='|' read -r fmt subdir name _install; do
     AUTHORITY="$AUTHORITY / $fmt: $auth"
   fi
 
+  # Version comes from the built bundle, not from the current source tree.
+  bver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist" 2>/dev/null || true)"
+  [ -n "$bver" ] || bver="unknown"
+  if [ -z "$VERSION" ]; then
+    VERSION="$bver"
+  elif [ "$VERSION" != "$bver" ]; then
+    VERSION="$VERSION / $fmt: $bver"
+  fi
+
   bin="$(bundle_binary "$bundle")"
   [ -f "$bin" ] || die "$fmt main binary not found: $bin"
   sha="$(shasum -a 256 "$bin" | awk '{print $1}')"
@@ -197,16 +221,20 @@ EOF
   auval_rc=$?
   set -e
   cat "$AUVAL_LOG"
-  # auval can print PASS and then be killed during cold-open profiling when the
-  # launchd domain has no GUI session; the printed verdict is authoritative.
-  if grep -q -e 'AU VALIDATION SUCCEEDED' -e '\* \* PASS' "$AUVAL_LOG"; then
+  # Only the final summary line counts: intermediate checks also print
+  # "* * PASS". auval can report AU VALIDATION SUCCEEDED and then be killed
+  # during cold-open profiling when the launchd domain has no GUI session;
+  # that one case is accepted with the exit code shown in the verdict.
+  if grep -q 'AU VALIDATION FAILED' "$AUVAL_LOG"; then
+    AUVAL_VERDICT="FAIL (exit $auval_rc)"
+  elif grep -q 'AU VALIDATION SUCCEEDED' "$AUVAL_LOG"; then
     if [ "$auval_rc" -eq 0 ]; then
       AUVAL_VERDICT="PASS"
     else
-      AUVAL_VERDICT="PASS (auval exited $auval_rc after reporting success)"
+      AUVAL_VERDICT="PASS (auval exited $auval_rc after AU VALIDATION SUCCEEDED)"
     fi
   else
-    AUVAL_VERDICT="FAIL (exit $auval_rc)"
+    AUVAL_VERDICT="FAIL (exit $auval_rc, no AU VALIDATION SUCCEEDED line)"
   fi
   rm -f "$AUVAL_LOG"
 fi
@@ -214,7 +242,7 @@ fi
 # --- receipt -----------------------------------------------------------------
 
 RECEIPT="Apertune macOS build receipt
-  version:   $VERSION
+  version:   $VERSION (source tree: $SRC_VERSION @ $SRC_COMMIT)
   commit:    $GIT_COMMIT
   dirty:     $GIT_DIRTY
   built:     $([ "$DO_BUILD" -eq 1 ] && echo yes || echo 'no (--no-build)')
