@@ -66,6 +66,12 @@ Build all configured formats for the current platform:
 cmake --build build --config Release --target Apertune_All --parallel
 ```
 
+### macOS signed build
+
+On macOS, `scripts/macos-build-sign.sh` builds universal Release CLAP / VST3 / AU bundles,
+runs the tests, signs and verifies every bundle with a Developer ID identity and can install
+them for the current user. See [docs/macos-build.md](docs/macos-build.md).
+
 ## Test
 
 Run the pitch math tests through CTest:
