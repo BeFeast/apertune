@@ -1,5 +1,6 @@
 .DS_Store
 build/
+build-macos/
 cmake-build-*/
 out/
 dist/
