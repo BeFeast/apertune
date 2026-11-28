@@ -96,6 +96,9 @@ PROVENANCE_FILE="$BUILD_DIR/apertune-build-provenance"
 # --- build -----------------------------------------------------------------
 
 if [ "$DO_BUILD" -eq 1 ]; then
+  # Drop old provenance first: a failed build must not leave artefacts that a
+  # later --no-build run attributes to an earlier commit.
+  rm -f "$PROVENANCE_FILE"
   step "Configure Release ($BUILD_DIR, universal arm64;x86_64, macOS 11.0+)"
   cmake -S . -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE=Release \

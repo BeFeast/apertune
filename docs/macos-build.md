@@ -88,7 +88,7 @@ Apertune macOS build receipt
 ```
 
 `version` is read from the built bundles, `commit` and `dirty` from the provenance file the
-build writes next to the artefacts (`<build dir>/apertune-build-provenance`). With
+build writes next to the artefacts only after configure, build and tests succeed (`<build dir>/apertune-build-provenance`). With
 `--no-build` the receipt reports the provenance of the artefacts actually signed, or
 `unknown` if that file is missing; the current source tree is shown separately.
 `dirty: yes` means the working tree had uncommitted changes, so the build cannot be
