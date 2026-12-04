@@ -244,7 +244,12 @@ void ApertuneAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 void ApertuneAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary(data, sizeInBytes))
+    {
         state.replaceState(juce::ValueTree::fromXml(*xml));
+        // Every parameter value may have changed: ask the host to re-read them. The CLAP
+        // wrapper turns this into a params rescan, which clap-validator's state tests require.
+        updateHostDisplay(juce::AudioProcessor::ChangeDetails {}.withProgramChanged(true));
+    }
 }
 
 apertune::TunerSettings ApertuneAudioProcessor::getTunerSettings() const

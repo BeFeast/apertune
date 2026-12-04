@@ -5,6 +5,8 @@ bundles. It builds universal (`arm64` + `x86_64`, macOS 11.0+) Release CLAP, VST
 bundles, runs the unit tests, signs each bundle with a Developer ID Application identity
 (Hardened Runtime, secure timestamp), verifies the signatures and prints a receipt. With
 `--install` it also replaces the bundles in your user plug-in folders and runs `auval`.
+With `--package DIR` it writes the release zips and checksums (see
+[releasing.md](releasing.md)).
 
 Notarization is out of scope: locally built and installed bundles are not quarantined.
 
@@ -47,6 +49,18 @@ Re-sign and reinstall the artefacts of an earlier build without rebuilding:
 scripts/macos-build-sign.sh --no-build --install
 ```
 
+Build, sign, install, validate and package for a release (`DIR` is relative to the current
+directory; `dist/` is ignored by git):
+
+```bash
+scripts/macos-build-sign.sh --install --package dist/macos
+```
+
+`--package` zips each signed bundle with `ditto`, unpacks the zip and checks the signature
+again, then writes `SHA256SUMS-macos`. It refuses `--adhoc`, a dirty working tree (or
+`--no-build` artefacts without clean provenance) and bundles whose versions disagree. If
+auval fails, nothing is packaged.
+
 Developer-only ad hoc signature (no identity needed; not for distribution, no timestamp):
 
 ```bash
@@ -61,6 +75,7 @@ Options and environment:
 | `--no-build`             | Skip configure, build and ctest; sign existing artefacts      |
 | `--adhoc`                | Sign with `-` instead of `APERTUNE_SIGN_IDENTITY`             |
 | `--receipt FILE`         | Also write the receipt block to `FILE`                        |
+| `--package DIR`          | Write `Apertune-<version>-macOS-{AU,VST3,CLAP}.zip` and `SHA256SUMS-macos` to `DIR` |
 | `APERTUNE_SIGN_IDENTITY` | codesign identity, required unless `--adhoc`                  |
 | `APERTUNE_BUILD_DIR`     | Build directory, default `build-macos`                        |
 | `APERTUNE_JOBS`          | Parallel build jobs, default the CPU count                    |
@@ -74,13 +89,14 @@ The script ends with a block like this:
 
 ```text
 Apertune macOS build receipt
-  version:   0.1.1 (source tree: 0.1.1 @ 1a2b3c4)
+  version:   0.2.0 (source tree: 0.2.0 @ 1a2b3c4)
   commit:    1a2b3c4
   dirty:     no
   built:     yes
   installed: yes
   authority: Developer ID Application: Example Org (ABCDE12345)
   auval:     PASS
+  packaged:  no
   main binary SHA-256:
   AU: <sha256>  (x86_64 arm64)
   VST3: <sha256>  (x86_64 arm64)

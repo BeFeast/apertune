@@ -32,7 +32,9 @@ Repository layout:
 - `CMakeLists.txt` defines the JUCE plugin target and CTest entry point.
 - `src/` contains the plugin processor, editor, and pitch math.
 - `tests/` contains deterministic pitch math coverage.
-- `.github/workflows/ci.yml` builds the Linux plugin path and runs tests.
+- `.forgejo/workflows/ci.yml` builds the Linux plugin path and runs tests.
+- `.forgejo/workflows/release.yml` builds, validates and publishes Linux release artifacts
+  for `vX.Y.Z` tags.
 
 Supported plugin formats:
 
@@ -71,6 +73,12 @@ cmake --build build --config Release --target Apertune_All --parallel
 On macOS, `scripts/macos-build-sign.sh` builds universal Release CLAP / VST3 / AU bundles,
 runs the tests, signs and verifies every bundle with a Developer ID identity and can install
 them for the current user. See [docs/macos-build.md](docs/macos-build.md).
+
+## Releases
+
+Releases are SemVer tags `vX.Y.Z` on `main`. The tag creates a Forgejo release with Linux
+CLAP / VST3 tarballs; signed macOS zips are attached from a Mac. Steps, dry runs and install
+instructions: [docs/releasing.md](docs/releasing.md).
 
 ## Test
 
