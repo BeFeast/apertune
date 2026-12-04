@@ -8,7 +8,9 @@ orchestration, issue intake, Maestro config, verifier policy, or product scope.
 
 ## Execution Surface
 
-- Development, builds, tests, and validation run on the designated execution host, not in a local reference checkout.
+- Linux builds and tests run in Forgejo CI (`.forgejo/workflows/ci.yml`); tagged releases are built by `.forgejo/workflows/release.yml`.
+- macOS builds, signing, and AU validation run on a Mac with `scripts/macos-build-sign.sh` (see `docs/macos-build.md`); their artifacts are attached to the tag release with `scripts/release-attach.sh`.
+- Heavy local builds run on a designated build host, not on a shared orchestration machine.
 - If the implementation checkout and the project-manager workspace disagree, the implementation checkout is authoritative for code and the project-manager workspace is authoritative for orchestration and spec state.
 - Do not write personal, infrastructure, execution-host, worktree, or orchestration paths into tracked files, commit messages, or PR text. Refer to those locations abstractly.
 
@@ -37,11 +39,12 @@ Approved visual reference inside the archive: `Tuner - Studio.html`.
 
 For non-trivial work:
 
-1. Work from a GitHub issue.
+1. Work from an issue in the Forgejo tracker (the primary repository).
 2. Keep PRs small and focused.
 3. Include acceptance evidence in the PR.
-4. Stop after opening the PR.
-5. Do not merge unless explicitly asked.
+4. The author merges once Forgejo CI is green and one reviewer from a different model family has approved.
+5. Small reversible changes (docs, comments, config without release, signing, or data impact) may go straight to `main`.
+6. Changes touching release, signing, or user data keep the full path: PR, green CI, review, merge.
 
 ## Tooling Defaults
 
