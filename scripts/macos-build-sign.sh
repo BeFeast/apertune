@@ -4,7 +4,8 @@
 # Builds universal (arm64 + x86_64) Release CLAP / VST3 / AU bundles, runs the
 # unit tests, signs every bundle with a Developer ID Application identity
 # (Hardened Runtime + secure timestamp), verifies the signatures and prints a
-# receipt. See docs/macos-build.md.
+# receipt. With --package it also writes release zips and checksums. See
+# docs/macos-build.md and docs/releasing.md.
 #
 # Usage:
 #   APERTUNE_SIGN_IDENTITY="Developer ID Application: ..." scripts/macos-build-sign.sh [options]
@@ -15,6 +16,9 @@
 #   --no-build       skip configure / build / ctest; re-sign existing artefacts
 #   --adhoc          sign ad hoc ("-") instead of APERTUNE_SIGN_IDENTITY (dev only)
 #   --receipt FILE   also write the receipt block to FILE
+#   --package DIR    write Apertune-<version>-macOS-{AU,VST3,CLAP}.zip (ditto,
+#                    signed bundles) and SHA256SUMS-macos into DIR; needs a
+#                    Developer ID signature and a clean, committed build
 #   -h, --help       this help
 #
 # Env:
@@ -37,6 +41,8 @@ DO_INSTALL=0
 DO_BUILD=1
 ADHOC=0
 RECEIPT_FILE=""
+PACKAGE_DIR=""
+INVOKE_DIR="$(pwd)"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -49,11 +55,26 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --receipt=*) RECEIPT_FILE="${1#--receipt=}" ;;
+    --package)
+      [ $# -ge 2 ] || die "--package needs a directory argument"
+      PACKAGE_DIR="$2"
+      shift
+      ;;
+    --package=*) PACKAGE_DIR="${1#--package=}" ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
   shift
 done
+
+if [ -n "$PACKAGE_DIR" ]; then
+  [ "$ADHOC" -eq 0 ] || die "--package needs a Developer ID signature; drop --adhoc"
+  # Relative to where the script was started, not the repo root.
+  case "$PACKAGE_DIR" in
+    /*) ;;
+    *) PACKAGE_DIR="$INVOKE_DIR/$PACKAGE_DIR" ;;
+  esac
+fi
 
 if [ "$(uname -s)" != "Darwin" ]; then
   die "this script builds and signs macOS bundles and only runs on macOS (uname: $(uname -s))"
@@ -242,6 +263,46 @@ EOF
   rm -f "$AUVAL_LOG"
 fi
 
+# --- package -----------------------------------------------------------------
+
+PACKAGED="no"
+case "$AUVAL_VERDICT" in
+  # Keep the receipt; the exit status below reports the failure.
+  FAIL*) [ -z "$PACKAGE_DIR" ] || PACKAGED="skipped (auval failed)"; PACKAGE_DIR="" ;;
+esac
+
+if [ -n "$PACKAGE_DIR" ]; then
+  [ "$GIT_DIRTY" = "no" ] || die "refusing to package artefacts with dirty=$GIT_DIRTY (commit $GIT_COMMIT); package a clean build of a commit"
+  case "$VERSION" in
+    *[!0-9.]*|"") die "bundles disagree on or lack a version ($VERSION); not packaging" ;;
+  esac
+
+  mkdir -p "$PACKAGE_DIR"
+  SUMS="SHA256SUMS-macos"
+  ZIP_NAMES=""
+  CHECK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/apertune-package.XXXXXX")"
+  while IFS='|' read -r fmt subdir name _install; do
+    zip_name="Apertune-${VERSION}-macOS-${fmt}.zip"
+    step "Package $fmt -> $PACKAGE_DIR/$zip_name"
+    rm -f "$PACKAGE_DIR/$zip_name"
+    ditto -c -k --keepParent "$ARTEFACTS/$subdir/$name" "$PACKAGE_DIR/$zip_name"
+    # Unpack and re-verify: the zip must carry an intact signature.
+    mkdir -p "$CHECK_DIR/$fmt"
+    ditto -x -k "$PACKAGE_DIR/$zip_name" "$CHECK_DIR/$fmt"
+    codesign --verify --strict "$CHECK_DIR/$fmt/$name" || die "$fmt bundle in $zip_name failed signature verification"
+    ZIP_NAMES="$ZIP_NAMES $zip_name"
+  done <<EOF
+$BUNDLES
+EOF
+  rm -rf "$CHECK_DIR"
+
+  step "Write $PACKAGE_DIR/$SUMS"
+  # ZIP_NAMES is unquoted on purpose: the names have no spaces.
+  # shellcheck disable=SC2086
+  (cd "$PACKAGE_DIR" && shasum -a 256 $ZIP_NAMES >"$SUMS" && shasum -a 256 -c "$SUMS")
+  PACKAGED="$PACKAGE_DIR"
+fi
+
 # --- receipt -----------------------------------------------------------------
 
 RECEIPT="Apertune macOS build receipt
@@ -252,6 +313,7 @@ RECEIPT="Apertune macOS build receipt
   installed: $([ "$DO_INSTALL" -eq 1 ] && echo yes || echo no)
   authority: $AUTHORITY
   auval:     $AUVAL_VERDICT
+  packaged:  $PACKAGED
   main binary SHA-256:
 ${SHA_LINES}"
 

@@ -1,0 +1,206 @@
+name: Release
+
+# Tag-driven Linux release (issue #2).
+#
+# Pushing a SemVer tag vX.Y.Z on main checks that the tag matches
+# project(Apertune VERSION X.Y.Z) in CMakeLists.txt, builds the Linux CLAP and
+# VST3 plugins (Release), runs ctest, validates the CLAP with a pinned
+# clap-validator release binary, packages tarballs plus SHA256SUMS-linux and
+# creates the Forgejo release with them attached.
+#
+# workflow_dispatch is a dry run: same build, tests, validation and packaging,
+# but the packages are uploaded as run artifacts only and no release is made.
+#
+# macOS assets are built, signed and attached from a Mac afterwards; see
+# docs/releasing.md.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: Linux release build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      CLAP_VALIDATOR_VERSION: "0.4.1"
+      CLAP_VALIDATOR_ASSET: clap-validator-0.4.1-127-g152b982-ubuntu-22.04.zip
+      CLAP_VALIDATOR_SHA256: 49edadcfb407ea0dd946ce418300e853fbd2660fa4b0d00e4f19ff8eef24ad90
+    steps:
+      - name: Checkout
+        uses: https://code.forgejo.org/actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check release version
+        id: version
+        env:
+          EVENT_NAME: ${{ forgejo.event_name }}
+          REF_TYPE: ${{ forgejo.ref_type }}
+          REF_NAME: ${{ forgejo.ref_name }}
+        run: |
+          set -euo pipefail
+          cmake_version="$(sed -n '/^project(Apertune/,/)/s/^[[:space:]]*VERSION[[:space:]]\{1,\}\([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)"
+          if [[ ! "$cmake_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "could not read a single X.Y.Z version from project(Apertune ...) in CMakeLists.txt (got '$cmake_version')" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
+            if [[ ! "$REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "release tag '$REF_NAME' is not vMAJOR.MINOR.PATCH" >&2
+              exit 1
+            fi
+            if [ "${REF_NAME#v}" != "$cmake_version" ]; then
+              echo "tag $REF_NAME does not match project(Apertune VERSION $cmake_version) in CMakeLists.txt" >&2
+              exit 1
+            fi
+            git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+            if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+              echo "tag $REF_NAME does not point at a commit on main" >&2
+              exit 1
+            fi
+            version="$cmake_version"
+            publish=true
+          else
+            version="${cmake_version}-dev-g$(git rev-parse --short=7 HEAD)"
+            publish=false
+          fi
+          echo "CMake version: $cmake_version"
+          echo "package version: $version (publish: $publish)"
+          {
+            echo "version=$version"
+            echo "publish=$publish"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Install JUCE Linux dependencies
+        run: |
+          prefix=()
+          if [ "$(id -u)" -ne 0 ]; then prefix=(sudo); fi
+          "${prefix[@]}" apt-get update
+          "${prefix[@]}" apt-get install -y \
+            build-essential cmake pkg-config \
+            ca-certificates curl file jq unzip \
+            libasound2-dev \
+            libcurl4-openssl-dev \
+            libfreetype-dev \
+            libgtk-3-dev \
+            libjack-jackd2-dev \
+            libwebkit2gtk-4.1-dev \
+            libx11-dev \
+            libxcomposite-dev \
+            libxcursor-dev \
+            libxext-dev \
+            libxinerama-dev \
+            libxrandr-dev \
+            libxrender-dev
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build CLAP, VST3 and tests
+        run: cmake --build build --config Release --target Apertune_CLAP Apertune_VST3 apertune_pitch_math_tests --parallel 2
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Check artefacts
+        run: |
+          set -euo pipefail
+          art=build/Apertune_artefacts/Release
+          if [ ! -f "$art/CLAP/Apertune.clap" ] || [ ! -d "$art/VST3/Apertune.vst3" ]; then
+            echo "expected $art/CLAP/Apertune.clap and $art/VST3/Apertune.vst3; found:" >&2
+            find build/Apertune_artefacts -maxdepth 4 >&2 || true
+            exit 1
+          fi
+          file "$art/CLAP/Apertune.clap"
+          find "$art/VST3/Apertune.vst3" -type f
+
+      - name: Fetch clap-validator (pinned release)
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/clap-validator"
+          mkdir -p "$tools"
+          curl -fsSL --retry 3 -o "$tools/$CLAP_VALIDATOR_ASSET" \
+            "https://github.com/free-audio/clap-validator/releases/download/$CLAP_VALIDATOR_VERSION/$CLAP_VALIDATOR_ASSET"
+          echo "$CLAP_VALIDATOR_SHA256  $tools/$CLAP_VALIDATOR_ASSET" | sha256sum -c -
+          unzip -q -o "$tools/$CLAP_VALIDATOR_ASSET" -d "$tools"
+          # The zip wraps a single tarball holding the clap-validator binary.
+          set -- "$tools"/clap-validator-*.tar.gz
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "expected exactly one tarball inside $CLAP_VALIDATOR_ASSET" >&2
+            exit 1
+          fi
+          tar -xzf "$1" -C "$tools" clap-validator
+          chmod +x "$tools/clap-validator"
+          "$tools/clap-validator" --version
+
+      - name: Validate CLAP (clap-validator)
+        run: '"$RUNNER_TEMP/clap-validator/clap-validator" validate build/Apertune_artefacts/Release/CLAP/Apertune.clap'
+
+      - name: Package tarballs and checksums
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          art="$PWD/build/Apertune_artefacts/Release"
+          out="$PWD/dist/release"
+          rm -rf dist
+          mkdir -p "$out"
+          epoch="$(git log -1 --format=%ct)"
+          pack() {
+            # $1 = format, $2 = artefact dir, $3 = entry at the archive root
+            local name="Apertune-${VERSION}-linux-x86_64-$1.tar.gz"
+            tar -C "$2" --sort=name --owner=0 --group=0 --numeric-owner \
+              --mtime="@$epoch" -cf - "$3" | gzip -n -9 >"$out/$name"
+            echo "== $name"
+            tar -tzvf "$out/$name"
+          }
+          pack CLAP "$art/CLAP" Apertune.clap
+          pack VST3 "$art/VST3" Apertune.vst3
+          (
+            cd "$out"
+            sha256sum Apertune-*.tar.gz >SHA256SUMS-linux
+            sha256sum -c SHA256SUMS-linux
+          )
+          cat "$out/SHA256SUMS-linux"
+
+      - name: Upload run artifacts
+        uses: https://code.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
+        with:
+          name: apertune-${{ steps.version.outputs.version }}-linux-x86_64
+          path: dist/release/
+          if-no-files-found: error
+
+      - name: Write release notes
+        if: steps.version.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cat >dist/release-notes.md <<EOF
+          Apertune ${VERSION}: chromatic tuner plugin for guitar and bass.
+
+          Linux x86_64 (built by CI from this tag): CLAP and VST3 tarballs, checksums in \`SHA256SUMS-linux\`. The CLAP passed clap-validator ${CLAP_VALIDATOR_VERSION} in the release run.
+
+          macOS (CLAP, VST3, AU; universal arm64 + x86_64) is built on a Mac and attached to this release separately, with checksums in \`SHA256SUMS-macos\`. The macOS bundles are signed with a Developer ID certificate but are not notarized: Gatekeeper may block bundles downloaded with a browser until you remove the quarantine attribute.
+
+          Install steps: docs/releasing.md in the repository.
+          EOF
+          cat dist/release-notes.md
+
+      - name: Publish Forgejo release
+        if: steps.version.outputs.publish == 'true'
+        uses: https://data.forgejo.org/actions/forgejo-release@98265452477dafb3f0f27ba9c462c90b18cb44fd # v2.13.4
+        with:
+          direction: upload
+          token: ${{ forgejo.token }}
+          tag: ${{ forgejo.ref_name }}
+          title: Apertune ${{ forgejo.ref_name }}
+          release-dir: dist/release
+          release-notes-file: dist/release-notes.md
+          override: false
