@@ -123,7 +123,9 @@ jobs:
       - name: Fetch clap-validator (pinned release)
         run: |
           set -euo pipefail
-          tools="$RUNNER_TEMP/clap-validator"
+          # Not $TMPDIR/clap-validator: clap-validator wipes that directory
+          # (its own scratch space) on start, which would delete the binary.
+          tools="$RUNNER_TEMP/apertune-tools"
           mkdir -p "$tools"
           curl -fsSL --retry 3 -o "$tools/$CLAP_VALIDATOR_ASSET" \
             "https://github.com/free-audio/clap-validator/releases/download/$CLAP_VALIDATOR_VERSION/$CLAP_VALIDATOR_ASSET"
@@ -140,7 +142,7 @@ jobs:
           "$tools/clap-validator" --version
 
       - name: Validate CLAP (clap-validator)
-        run: '"$RUNNER_TEMP/clap-validator/clap-validator" validate build/Apertune_artefacts/Release/CLAP/Apertune.clap'
+        run: '"$RUNNER_TEMP/apertune-tools/clap-validator" validate build/Apertune_artefacts/Release/CLAP/Apertune.clap'
 
       - name: Package tarballs and checksums
         env:
