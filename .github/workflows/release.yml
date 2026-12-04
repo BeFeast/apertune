@@ -1,0 +1,151 @@
+name: Release
+
+# Tag-driven release pipeline (BeFeast/apertune#29).
+#
+# Pushing a SemVer tag (v0.1.0, v0.2.3, ...) builds the macOS plugin formats
+# (CLAP / VST3 / AU, universal arm64 + x86_64), validates them with pluginval,
+# clap-validator, and auval, packages zips + SHA256SUMS, and publishes a
+# GitHub Release with the artifacts attached.
+#
+# workflow_dispatch runs the same build/validate/package path as a dry run and
+# publishes nothing (artifacts are uploaded to the run for inspection).
+#
+# NOTE: artifacts are currently UNSIGNED and NOT notarized. macOS Gatekeeper
+# will quarantine downloaded bundles until the codesigning + notarization
+# follow-up in #29 lands (blocked on operator-provided Apple Developer
+# credentials). Do not add signing steps here without that material.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: macOS release build
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Check tag matches CMake project version
+        if: github.ref_type == 'tag'
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          cmake_version="$(sed -n 's/^[[:space:]]*VERSION[[:space:]]\{1,\}\([0-9][0-9.]*\)[[:space:]]*$/\1/p' CMakeLists.txt | head -n 1)"
+          echo "tag: ${tag_version}  CMakeLists.txt: ${cmake_version}"
+          if [[ "${tag_version}" != "${cmake_version}" ]]; then
+            echo "::error::Tag v${tag_version} does not match project(Apertune VERSION ${cmake_version}) in CMakeLists.txt" >&2
+            exit 1
+          fi
+
+      - name: Configure
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+      - name: Build plugin formats and tests
+        run: cmake --build build --config Release --target Apertune_CLAP Apertune_VST3 Apertune_AU apertune_pitch_math_tests --parallel 3
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Locate artifacts
+        id: artifacts
+        run: |
+          clap="$(find build -maxdepth 8 -name '*.clap' -print | head -n 1)"
+          vst3="$(find build -maxdepth 8 -name '*.vst3' -type d -print | head -n 1)"
+          au="$(find build -maxdepth 8 -name '*.component' -type d -print | head -n 1)"
+          for pair in "CLAP:${clap}" "VST3:${vst3}" "AU:${au}"; do
+            fmt="${pair%%:*}"; path="${pair#*:}"
+            if [[ -z "${path}" ]]; then
+              echo "::error::${fmt} artifact not found under build/" >&2
+              exit 1
+            fi
+            echo "${fmt}: ${path}"
+          done
+          {
+            echo "clap=${clap}"
+            echo "vst3=${vst3}"
+            echo "au=${au}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download validators (pinned releases)
+        run: |
+          mkdir -p tools
+          # pluginval v1.0.4 — https://github.com/Tracktion/pluginval
+          curl -fsSL -o tools/pluginval.zip \
+            "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip"
+          ditto -x -k tools/pluginval.zip tools/pluginval
+          # clap-validator 0.4.1 — https://github.com/free-audio/clap-validator
+          # (the 0.4.1 release attaches assets stamped 0.4.1-127-g152b982)
+          curl -fsSL -o tools/clap-validator.zip \
+            "https://github.com/free-audio/clap-validator/releases/download/0.4.1/clap-validator-0.4.1-127-g152b982-macos-universal.zip"
+          ditto -x -k tools/clap-validator.zip tools/clap-validator
+          find tools -type f \( -name pluginval -o -name clap-validator \) -exec chmod +x {} +
+
+      - name: Validate CLAP (clap-validator)
+        run: |
+          validator="$(find tools/clap-validator -type f -name clap-validator | head -n 1)"
+          "${validator}" validate "${{ steps.artifacts.outputs.clap }}"
+
+      - name: Validate VST3 (pluginval)
+        run: |
+          pluginval_bin="$(find tools/pluginval -type f -name pluginval -path '*/MacOS/*' | head -n 1)"
+          "${pluginval_bin}" --strictness-level 5 --skip-gui-tests --validate "${{ steps.artifacts.outputs.vst3 }}"
+
+      - name: Validate AU (auval)
+        run: |
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          cp -R "${{ steps.artifacts.outputs.au }}" "$HOME/Library/Audio/Plug-Ins/Components/"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          # aufx / Aptn / Bfst per juce_add_plugin(PLUGIN_CODE Aptn PLUGIN_MANUFACTURER_CODE Bfst)
+          auval -strict -v aufx Aptn Bfst
+
+      - name: Package artifacts and checksums
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            cmake_version="$(sed -n 's/^[[:space:]]*VERSION[[:space:]]\{1,\}\([0-9][0-9.]*\)[[:space:]]*$/\1/p' CMakeLists.txt | head -n 1)"
+            version="${cmake_version}-dev-g$(git rev-parse --short=7 HEAD)"
+          fi
+          echo "version=${version}"
+          mkdir -p dist
+          # ditto preserves macOS bundle structure and resource metadata in zips.
+          ditto -c -k --keepParent "${{ steps.artifacts.outputs.clap }}" "dist/Apertune-${version}-macOS-CLAP.zip"
+          ditto -c -k --keepParent "${{ steps.artifacts.outputs.vst3 }}" "dist/Apertune-${version}-macOS-VST3.zip"
+          ditto -c -k --keepParent "${{ steps.artifacts.outputs.au }}"   "dist/Apertune-${version}-macOS-AU.zip"
+          (cd dist && shasum -a 256 *.zip > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Upload run artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: apertune-macos-plugins
+          path: dist/
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Apertune ${GITHUB_REF_NAME}" \
+            --verify-tag \
+            --notes "Apertune ${GITHUB_REF_NAME} — macOS CLAP / VST3 / AU (universal arm64 + x86_64).
+
+          Validated in CI with clap-validator, pluginval (strictness 5), and auval.
+
+          **These artifacts are unsigned and not notarized.** macOS Gatekeeper will quarantine them after download; remove the quarantine attribute (\`xattr -dr com.apple.quarantine <bundle>\`) or allow the bundle in System Settings. Codesigning + notarization is tracked in #29 and blocked on Apple Developer credentials.
+
+          Verify downloads against \`SHA256SUMS\`." \
+            dist/*
