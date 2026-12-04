@@ -277,6 +277,16 @@ if [ -n "$PACKAGE_DIR" ]; then
     *[!0-9.]*|"") die "bundles disagree on or lack a version ($VERSION); not packaging" ;;
   esac
 
+  # Only Developer ID Application signatures are published (not Apple
+  # Development or other identities that a plain --verify accepts).
+  DEVID_REQ='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+  while IFS='|' read -r fmt subdir name _install; do
+    codesign --verify --strict -R="$DEVID_REQ" "$ARTEFACTS/$subdir/$name" ||
+      die "$fmt bundle is not signed with a Developer ID Application identity; not packaging"
+  done <<EOF
+$BUNDLES
+EOF
+
   mkdir -p "$PACKAGE_DIR"
   SUMS="SHA256SUMS-macos"
   ZIP_NAMES=""
@@ -289,7 +299,7 @@ if [ -n "$PACKAGE_DIR" ]; then
     # Unpack and re-verify: the zip must carry an intact signature.
     mkdir -p "$CHECK_DIR/$fmt"
     ditto -x -k "$PACKAGE_DIR/$zip_name" "$CHECK_DIR/$fmt"
-    codesign --verify --strict "$CHECK_DIR/$fmt/$name" || die "$fmt bundle in $zip_name failed signature verification"
+    codesign --verify --strict -R="$DEVID_REQ" "$CHECK_DIR/$fmt/$name" || die "$fmt bundle in $zip_name failed signature verification"
     ZIP_NAMES="$ZIP_NAMES $zip_name"
   done <<EOF
 $BUNDLES

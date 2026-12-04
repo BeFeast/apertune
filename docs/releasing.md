@@ -86,7 +86,7 @@ The bundles are signed but not notarized.
 ## 5. Attach the macOS assets
 
 `scripts/release-attach.sh` uploads files to the existing release for a tag. It replaces an
-asset that already has the same name and fails if the release does not exist yet (wait for
+asset that already has the same name (upload under a temporary name first, then delete the old one and rename, so a failed upload keeps the old asset) and fails if the release does not exist yet (wait for
 step 3). The token needs write access to the repository and is read from the environment
 only.
 

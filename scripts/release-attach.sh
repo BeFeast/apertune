@@ -2,7 +2,9 @@
 # Attach files to an existing Apertune release on Forgejo.
 #
 # Uploads each FILE as a release asset of the release for TAG. An existing
-# asset with the same file name is deleted first, so re-running replaces it.
+# asset with the same file name is replaced: the new file is uploaded under a
+# temporary name first, and only after that succeeds is the old asset deleted
+# and the new one renamed, so a failed upload never leaves the release without it.
 # The release itself must already exist (the Release workflow creates it from
 # the tag); this script never creates releases or tags. See docs/releasing.md.
 #
@@ -93,16 +95,34 @@ status="$(api GET "$API/releases/$RELEASE_ID/assets")"
 [ "$status" = "200" ] || die "listing assets failed: HTTP $status: $(cat "$WORK/body")"
 cp "$WORK/body" "$WORK/assets.json"
 
+urlencode() { jq -rn --arg v "$1" '$v|@uri'; }
+
 for file in "$@"; do
   name="$(basename "$file")"
   old_ids="$(jq -r --arg n "$name" '.[] | select(.name == $n) | .id' "$WORK/assets.json")"
-  for id in $old_ids; do
-    printf 'replacing existing asset %s (id %s)\n' "$name" "$id"
-    status="$(api DELETE "$API/releases/$RELEASE_ID/assets/$id")"
-    [ "$status" = "204" ] || die "deleting asset $name (id $id) failed: HTTP $status: $(cat "$WORK/body")"
-  done
+  upload_name="$name"
+  [ -z "$old_ids" ] || upload_name=".upload-$$-$name"
 
-  status="$(api POST "$API/releases/$RELEASE_ID/assets?name=$name" -F "attachment=@$file")"
+  status="$(api POST "$API/releases/$RELEASE_ID/assets?name=$(urlencode "$upload_name")" -F "attachment=@$file")"
   [ "$status" = "201" ] || die "uploading $name failed: HTTP $status: $(cat "$WORK/body")"
-  printf 'uploaded %s (%s bytes): %s\n' "$name" "$(jq -r '.size' "$WORK/body")" "$(jq -r '.browser_download_url' "$WORK/body")"
+  new_id="$(jq -r '.id' "$WORK/body")"
+  case "$new_id" in
+    ""|null|*[!0-9]*) die "unexpected upload response for $name: $(cat "$WORK/body")" ;;
+  esac
+  [ "$(jq -r '.name' "$WORK/body")" = "$upload_name" ] || die "uploaded $name but the server named it $(jq -r '.name' "$WORK/body")"
+  size="$(jq -r '.size' "$WORK/body")"
+  url="$(jq -r '.browser_download_url' "$WORK/body")"
+
+  if [ -n "$old_ids" ]; then
+    for id in $old_ids; do
+      printf 'replacing existing asset %s (id %s)\n' "$name" "$id"
+      status="$(api DELETE "$API/releases/$RELEASE_ID/assets/$id")"
+      [ "$status" = "204" ] || die "deleting old asset $name (id $id) failed: HTTP $status: $(cat "$WORK/body"); the new file is attached as $upload_name"
+    done
+    status="$(api PATCH "$API/releases/$RELEASE_ID/assets/$new_id" -H 'Content-Type: application/json' --data "$(jq -cn --arg n "$name" '{name:$n}')")"
+    [ "$status" = "201" ] || [ "$status" = "200" ] || die "renaming $upload_name to $name failed: HTTP $status: $(cat "$WORK/body")"
+    [ "$(jq -r '.name' "$WORK/body")" = "$name" ] || die "rename of $upload_name returned name $(jq -r '.name' "$WORK/body")"
+    url="$(jq -r '.browser_download_url' "$WORK/body")"
+  fi
+  printf 'uploaded %s (%s bytes): %s\n' "$name" "$size" "$url"
 done
