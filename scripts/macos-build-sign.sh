@@ -13,6 +13,8 @@
 # Options:
 #   --install        copy the signed bundles into ~/Library/Audio/Plug-Ins/
 #                    (replacing older ones), refresh the AU registry, run auval
+#   --notarize       submit signed bundles to Apple notarization service via
+#                    xcrun notarytool, staple tickets and validate them
 #   --no-build       skip configure / build / ctest; re-sign existing artefacts
 #   --adhoc          sign ad hoc ("-") instead of APERTUNE_SIGN_IDENTITY (dev only)
 #   --receipt FILE   also write the receipt block to FILE
@@ -22,9 +24,11 @@
 #   -h, --help       this help
 #
 # Env:
-#   APERTUNE_SIGN_IDENTITY  codesign identity (required unless --adhoc)
-#   APERTUNE_BUILD_DIR      build directory (default: build-macos)
-#   APERTUNE_JOBS           parallel build jobs (default: CPU count)
+#   APERTUNE_SIGN_IDENTITY   codesign identity (required unless --adhoc)
+#   APERTUNE_NOTARY_PROFILE  notarytool keychain profile (required with --notarize)
+#   APERTUNE_NOTARY_KEYCHAIN optional keychain path for notarytool profile
+#   APERTUNE_BUILD_DIR       build directory (default: build-macos)
+#   APERTUNE_JOBS            parallel build jobs (default: CPU count)
 #
 # Bash 3.2 compatible (the macOS system bash).
 
@@ -38,6 +42,7 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 step() { printf '\n==> %s\n' "$*"; }
 
 DO_INSTALL=0
+DO_NOTARIZE=0
 DO_BUILD=1
 ADHOC=0
 RECEIPT_FILE=""
@@ -47,6 +52,7 @@ INVOKE_DIR="$(pwd)"
 while [ $# -gt 0 ]; do
   case "$1" in
     --install) DO_INSTALL=1 ;;
+    --notarize) DO_NOTARIZE=1 ;;
     --no-build) DO_BUILD=0 ;;
     --adhoc) ADHOC=1 ;;
     --receipt)
@@ -66,6 +72,10 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+
+if [ "$DO_NOTARIZE" -eq 1 ]; then
+  [ "$ADHOC" -eq 0 ] || die "--notarize needs a Developer ID signature; drop --adhoc"
+fi
 
 if [ -n "$PACKAGE_DIR" ]; then
   [ "$ADHOC" -eq 0 ] || die "--package needs a Developer ID signature; drop --adhoc"
@@ -97,6 +107,16 @@ else
   [ -n "$SIGN_IDENTITY" ] || die "APERTUNE_SIGN_IDENTITY is not set. List identities with: security find-identity -v -p codesigning (or pass --adhoc for a dev-only ad hoc signature)"
   [ "$SIGN_IDENTITY" != "-" ] || die "ad hoc signing requires the explicit --adhoc flag"
 fi
+
+NOTARY_PROFILE="${APERTUNE_NOTARY_PROFILE:-}"
+NOTARY_KEYCHAIN="${APERTUNE_NOTARY_KEYCHAIN:-}"
+if [ "$DO_NOTARIZE" -eq 1 ]; then
+  [ -n "$NOTARY_PROFILE" ] || die "APERTUNE_NOTARY_PROFILE is not set (required with --notarize). Create one with: xcrun notarytool store-credentials <profile>"
+fi
+
+# Only Developer ID Application signatures are eligible for notarization and
+# release packaging (not Apple Development or ad hoc signatures).
+DEVID_REQ='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
 
 SRC_VERSION="$(sed -n '/^project(Apertune/,/)/s/^[[:space:]]*VERSION[[:space:]]\{1,\}\([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)"
 [ -n "$SRC_VERSION" ] || SRC_VERSION="unknown"
@@ -216,6 +236,89 @@ done <<EOF
 $BUNDLES
 EOF
 
+# --- notarize + staple -------------------------------------------------------
+
+NOTARIZED="no"
+
+stapler_with_retry() {
+  local op="$1"
+  local target="$2"
+  local attempt=1
+  while [ "$attempt" -le 3 ]; do
+    if xcrun stapler "$op" "$target"; then
+      return 0
+    fi
+    if [ "$attempt" -eq 3 ]; then
+      return 1
+    fi
+    printf '    stapler %s failed (attempt %d/3); retrying in 5s...\n' "$op" "$attempt" >&2
+    sleep 5
+    attempt=$((attempt + 1))
+  done
+}
+
+notarytool_cmd() {
+  if [ -n "$NOTARY_KEYCHAIN" ]; then
+    xcrun notarytool "$@" --keychain-profile "$NOTARY_PROFILE" --keychain "$NOTARY_KEYCHAIN"
+  else
+    xcrun notarytool "$@" --keychain-profile "$NOTARY_PROFILE"
+  fi
+}
+
+if [ "$DO_NOTARIZE" -eq 1 ]; then
+  while IFS='|' read -r fmt subdir name _install; do
+    codesign --verify --strict -R="$DEVID_REQ" "$ARTEFACTS/$subdir/$name" ||
+      die "$fmt bundle is not signed with a Developer ID Application identity; not notarizing"
+  done <<EOF
+$BUNDLES
+EOF
+
+  NOTARY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/apertune-notarize.XXXXXX")"
+  NOTARY_STAGE="$NOTARY_DIR/payload"
+  NOTARY_ZIP="$NOTARY_DIR/apertune-notarize.zip"
+  NOTARY_JSON="$NOTARY_DIR/notary-result.json"
+  mkdir -p "$NOTARY_STAGE"
+
+  while IFS='|' read -r fmt subdir name _install; do
+    ditto "$ARTEFACTS/$subdir/$name" "$NOTARY_STAGE/$name"
+  done <<EOF
+$BUNDLES
+EOF
+
+  step "Create notarization archive"
+  ditto -c -k "$NOTARY_STAGE" "$NOTARY_ZIP"
+
+  step "Submit to Apple notarization service (--wait)"
+  set +e
+  notarytool_cmd submit "$NOTARY_ZIP" --wait --output-format json >"$NOTARY_JSON"
+  notary_rc=$?
+  set -e
+  cat "$NOTARY_JSON"
+
+  notary_id="$(sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$NOTARY_JSON" | head -n 1)"
+  if [ "$notary_rc" -ne 0 ] || ! grep -q '"status"[[:space:]]*:[[:space:]]*"Accepted"' "$NOTARY_JSON"; then
+    if [ -n "$notary_id" ]; then
+      step "Fetch notarization log ($notary_id)"
+      notarytool_cmd log "$notary_id" || true
+    fi
+    rm -rf "$NOTARY_DIR"
+    die "notarization did not reach Accepted (exit $notary_rc)"
+  fi
+  rm -rf "$NOTARY_DIR"
+
+  while IFS='|' read -r fmt subdir name _install; do
+    bundle="$ARTEFACTS/$subdir/$name"
+    step "Staple and validate $fmt: $bundle"
+    stapler_with_retry staple "$bundle" || die "xcrun stapler staple failed for $fmt"
+    stapler_with_retry validate "$bundle" || die "xcrun stapler validate failed for $fmt"
+    codesign --verify --deep --strict -R="$DEVID_REQ" "$bundle" || die "$fmt failed codesign verification after stapling"
+  done <<EOF
+$BUNDLES
+EOF
+
+  NOTARIZED="yes"
+fi
+
 # --- install + auval ---------------------------------------------------------
 
 AUVAL_VERDICT="not run (no --install)"
@@ -277,9 +380,6 @@ if [ -n "$PACKAGE_DIR" ]; then
     *[!0-9.]*|"") die "bundles disagree on or lack a version ($VERSION); not packaging" ;;
   esac
 
-  # Only Developer ID Application signatures are published (not Apple
-  # Development or other identities that a plain --verify accepts).
-  DEVID_REQ='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
   while IFS='|' read -r fmt subdir name _install; do
     codesign --verify --strict -R="$DEVID_REQ" "$ARTEFACTS/$subdir/$name" ||
       die "$fmt bundle is not signed with a Developer ID Application identity; not packaging"
@@ -296,10 +396,13 @@ EOF
     step "Package $fmt -> $PACKAGE_DIR/$zip_name"
     rm -f "$PACKAGE_DIR/$zip_name"
     ditto -c -k --keepParent "$ARTEFACTS/$subdir/$name" "$PACKAGE_DIR/$zip_name"
-    # Unpack and re-verify: the zip must carry an intact signature.
+    # Unpack and re-verify: the zip must carry an intact signature (and ticket if notarized).
     mkdir -p "$CHECK_DIR/$fmt"
     ditto -x -k "$PACKAGE_DIR/$zip_name" "$CHECK_DIR/$fmt"
     codesign --verify --strict -R="$DEVID_REQ" "$CHECK_DIR/$fmt/$name" || die "$fmt bundle in $zip_name failed signature verification"
+    if [ "$DO_NOTARIZE" -eq 1 ]; then
+      stapler_with_retry validate "$CHECK_DIR/$fmt/$name" || die "$fmt bundle in $zip_name failed stapler validation"
+    fi
     ZIP_NAMES="$ZIP_NAMES $zip_name"
   done <<EOF
 $BUNDLES
@@ -322,6 +425,7 @@ RECEIPT="Apertune macOS build receipt
   built:     $([ "$DO_BUILD" -eq 1 ] && echo yes || echo 'no (--no-build)')
   installed: $([ "$DO_INSTALL" -eq 1 ] && echo yes || echo no)
   authority: $AUTHORITY
+  notarized: $NOTARIZED
   auval:     $AUVAL_VERDICT
   packaged:  $PACKAGED
   main binary SHA-256:

@@ -5,10 +5,14 @@ bundles. It builds universal (`arm64` + `x86_64`, macOS 11.0+) Release CLAP, VST
 bundles, runs the unit tests, signs each bundle with a Developer ID Application identity
 (Hardened Runtime, secure timestamp), verifies the signatures and prints a receipt. With
 `--install` it also replaces the bundles in your user plug-in folders and runs `auval`.
-With `--package DIR` it writes the release zips and checksums (see
-[releasing.md](releasing.md)).
+With `--notarize` it submits the signed bundles to Apple's notarization service
+(`xcrun notarytool submit --wait`), staples the tickets (`xcrun stapler staple`), and
+validates them before installing or packaging. With `--package DIR` it writes the release
+zips and checksums (see [releasing.md](releasing.md)).
 
-Notarization is out of scope: locally built and installed bundles are not quarantined.
+Local development builds without `--notarize` are not quarantined when installed directly
+from the build directory; distributed release builds should pass `--notarize` so browser
+downloads pass Gatekeeper without user workarounds.
 
 ## Prerequisites
 
@@ -49,17 +53,21 @@ Re-sign and reinstall the artefacts of an earlier build without rebuilding:
 scripts/macos-build-sign.sh --no-build --install
 ```
 
-Build, sign, install, validate and package for a release (`DIR` is relative to the current
-directory; `dist/` is ignored by git):
+Build, sign, notarize, install, validate and package for a release (`DIR` is relative to
+the current directory; `dist/` is ignored by git):
 
 ```bash
-scripts/macos-build-sign.sh --install --package dist/macos
+export APERTUNE_NOTARY_PROFILE="your-notarytool-profile"
+scripts/macos-build-sign.sh --notarize --install --package dist/macos
 ```
 
-`--package` zips each signed bundle with `ditto`, unpacks the zip and checks the signature
-again, then writes `SHA256SUMS-macos`. It refuses `--adhoc`, a dirty working tree (or
-`--no-build` artefacts without clean provenance) and bundles whose versions disagree. If
-auval fails, nothing is packaged.
+`--notarize` requires `APERTUNE_NOTARY_PROFILE` (a keychain profile created with
+`xcrun notarytool store-credentials`), refuses `--adhoc`, waits for Apple notarization
+(`Accepted`), staples tickets onto all three bundles, and validates them. `--package` zips
+each bundle with `ditto`, unpacks the zip and checks the signature (and stapled ticket when
+`--notarize` is set), then writes `SHA256SUMS-macos`. It refuses `--adhoc`, a dirty working
+tree (or `--no-build` artefacts without clean provenance) and bundles whose versions
+disagree. If auval fails, nothing is packaged.
 
 Developer-only ad hoc signature (no identity needed; not for distribution, no timestamp):
 
@@ -72,11 +80,14 @@ Options and environment:
 | Option / variable        | Meaning                                                      |
 | ------------------------ | ------------------------------------------------------------ |
 | `--install`              | Replace installed bundles, refresh the AU registry, run auval |
+| `--notarize`             | Submit signed bundles to Apple notary service, staple and validate |
 | `--no-build`             | Skip configure, build and ctest; sign existing artefacts      |
 | `--adhoc`                | Sign with `-` instead of `APERTUNE_SIGN_IDENTITY`             |
 | `--receipt FILE`         | Also write the receipt block to `FILE`                        |
 | `--package DIR`          | Write `Apertune-<version>-macOS-{AU,VST3,CLAP}.zip` and `SHA256SUMS-macos` to `DIR` |
 | `APERTUNE_SIGN_IDENTITY` | codesign identity, required unless `--adhoc`                  |
+| `APERTUNE_NOTARY_PROFILE` | `notarytool` keychain profile, required with `--notarize`    |
+| `APERTUNE_NOTARY_KEYCHAIN` | Optional keychain path for `notarytool`                     |
 | `APERTUNE_BUILD_DIR`     | Build directory, default `build-macos`                        |
 | `APERTUNE_JOBS`          | Parallel build jobs, default the CPU count                    |
 
@@ -95,6 +106,7 @@ Apertune macOS build receipt
   built:     yes
   installed: yes
   authority: Developer ID Application: Example Org (ABCDE12345)
+  notarized: yes
   auval:     PASS
   packaged:  no
   main binary SHA-256:
