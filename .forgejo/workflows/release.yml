@@ -190,7 +190,7 @@ jobs:
 
           Linux x86_64 (built by CI from this tag): CLAP and VST3 tarballs, checksums in \`SHA256SUMS-linux\`. The CLAP passed clap-validator ${CLAP_VALIDATOR_VERSION} in the release run.
 
-          macOS (CLAP, VST3, AU; universal arm64 + x86_64) is built on a Mac and attached to this release separately, with checksums in \`SHA256SUMS-macos\`. The macOS bundles are signed with a Developer ID certificate but are not notarized: Gatekeeper may block bundles downloaded with a browser until you remove the quarantine attribute.
+          macOS (CLAP, VST3, AU; universal arm64 + x86_64) is built on a Mac and attached to this release separately, with checksums in \`SHA256SUMS-macos\`. The macOS bundles are signed with a Developer ID certificate, notarized by Apple, and stapled for Gatekeeper.
 
           Install steps: docs/releasing.md in the repository.
           EOF

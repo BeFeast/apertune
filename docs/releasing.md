@@ -23,8 +23,8 @@ Tag the merged commit on `main` and push the tag:
 
 ```bash
 git fetch origin
-git tag -a v0.2.0 origin/main -m "Apertune 0.2.0"
-git push origin v0.2.0
+git tag -a v0.2.1 origin/main -m "Apertune 0.2.1"
+git push origin v0.2.1
 ```
 
 ## 3. Release workflow (CI)
@@ -63,25 +63,26 @@ prerequisites and signing identity.
 
 ```bash
 git fetch origin --tags
-git checkout v0.2.0
+git checkout v0.2.1
 export APERTUNE_SIGN_IDENTITY="Developer ID Application: Example Org (ABCDE12345)"
+export APERTUNE_NOTARY_PROFILE="your-notarytool-profile"
 mkdir -p dist/macos
-scripts/macos-build-sign.sh --install --package dist/macos --receipt dist/macos/receipt.txt
+scripts/macos-build-sign.sh --notarize --install --package dist/macos --receipt dist/macos/receipt.txt
 ```
 
-This builds universal CLAP, VST3 and AU bundles, runs the tests, signs and verifies them,
-installs them, runs `auval` and writes (`dist/` is ignored by git, so the tree stays clean):
+This builds universal CLAP, VST3 and AU bundles, runs the tests, signs, notarizes and
+staples them, installs them, runs `auval` and writes (`dist/` is ignored by git, so the
+tree stays clean):
 
-- `dist/macos/Apertune-0.2.0-macOS-AU.zip`
-- `dist/macos/Apertune-0.2.0-macOS-VST3.zip`
-- `dist/macos/Apertune-0.2.0-macOS-CLAP.zip`
+- `dist/macos/Apertune-0.2.1-macOS-AU.zip`
+- `dist/macos/Apertune-0.2.1-macOS-VST3.zip`
+- `dist/macos/Apertune-0.2.1-macOS-CLAP.zip`
 - `dist/macos/SHA256SUMS-macos`
 
 The zips are made with `ditto` and are unpacked and checked with `codesign --verify --strict`
-before the checksums are written. Check that the receipt says `auval: PASS` and names the
-Developer ID authority. If auval fails, the script exits non-zero and does not package.
-
-The bundles are signed but not notarized.
+and `xcrun stapler validate` before the checksums are written. Check that the receipt says
+`notarized: yes`, `auval: PASS`, and names the Developer ID authority. If auval fails, the
+script exits non-zero and does not package.
 
 ## 5. Attach the macOS assets
 
@@ -92,7 +93,7 @@ only.
 
 ```bash
 export FORGEJO_TOKEN=...   # do not store it in the repository
-scripts/release-attach.sh v0.2.0 dist/macos/Apertune-0.2.0-macOS-*.zip dist/macos/SHA256SUMS-macos
+scripts/release-attach.sh v0.2.1 dist/macos/Apertune-0.2.1-macOS-*.zip dist/macos/SHA256SUMS-macos
 ```
 
 `FORGEJO_URL` (default `https://git.oklabs.uk`) and `FORGEJO_REPO` (default
@@ -112,14 +113,14 @@ shasum -a 256 -c SHA256SUMS-macos    # macOS
 
 ```bash
 mkdir -p ~/.clap ~/.vst3
-tar -xzf Apertune-0.2.0-linux-x86_64-CLAP.tar.gz -C ~/.clap
+tar -xzf Apertune-0.2.1-linux-x86_64-CLAP.tar.gz -C ~/.clap
 rm -rf ~/.vst3/Apertune.vst3
-tar -xzf Apertune-0.2.0-linux-x86_64-VST3.tar.gz -C ~/.vst3
+tar -xzf Apertune-0.2.1-linux-x86_64-VST3.tar.gz -C ~/.vst3
 ```
 
 This gives `~/.clap/Apertune.clap` and `~/.vst3/Apertune.vst3`, the per-user locations CLAP
 and VST3 hosts scan. Restart the host or rescan plug-ins (Bitwig scans these folders on start)
-and check that the plug-in reports version 0.2.0.
+and check that the plug-in reports version 0.2.1.
 
 ### macOS
 
@@ -129,23 +130,18 @@ Unpack each zip into the per-user plug-in folders, replacing older bundles:
 P="$HOME/Library/Audio/Plug-Ins"
 mkdir -p "$P/Components" "$P/VST3" "$P/CLAP"
 rm -rf "$P/Components/Apertune.component" "$P/VST3/Apertune.vst3" "$P/CLAP/Apertune.clap"
-ditto -x -k Apertune-0.2.0-macOS-AU.zip "$P/Components"
-ditto -x -k Apertune-0.2.0-macOS-VST3.zip "$P/VST3"
-ditto -x -k Apertune-0.2.0-macOS-CLAP.zip "$P/CLAP"
+ditto -x -k Apertune-0.2.1-macOS-AU.zip "$P/Components"
+ditto -x -k Apertune-0.2.1-macOS-VST3.zip "$P/VST3"
+ditto -x -k Apertune-0.2.1-macOS-CLAP.zip "$P/CLAP"
 ```
 
-The bundles are not notarized. Zips downloaded with a browser carry the quarantine attribute
-and Gatekeeper may refuse to load the plug-in; remove the attribute from the installed bundles
-(downloads made with `curl` are not quarantined):
+Notarized release bundles (v0.2.1 and later) carry stapled Apple notarization tickets and
+pass Gatekeeper even when downloaded via a browser. Check the signature, stapled ticket and
+AU, then restart the host or rescan plug-ins:
 
 ```bash
-xattr -dr com.apple.quarantine "$P/Components/Apertune.component" "$P/VST3/Apertune.vst3" "$P/CLAP/Apertune.clap"
-```
-
-Check the signature and the AU, then rescan plug-ins in the host:
-
-```bash
-codesign --verify --strict --verbose=2 "$P/Components/Apertune.component"
+codesign --verify --deep --strict --verbose=2 "$P/CLAP/Apertune.clap"
+xcrun stapler validate "$P/CLAP/Apertune.clap"
 killall -9 AudioComponentRegistrar 2>/dev/null || true
 auval -v aufx Aptn Bfst
 ```
