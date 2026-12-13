@@ -63,10 +63,10 @@ scripts/macos-build-sign.sh --notarize --install --package dist/macos
 
 `--notarize` requires `APERTUNE_NOTARY_PROFILE` (a keychain profile created with
 `xcrun notarytool store-credentials`), refuses `--adhoc`, waits for Apple notarization
-(`Accepted`), staples tickets onto all three bundles, and validates them. `--package` zips
-each bundle with `ditto`, unpacks the zip and checks the signature (and stapled ticket when
-`--notarize` is set), then writes `SHA256SUMS-macos`. It refuses `--adhoc`, a dirty working
-tree (or `--no-build` artefacts without clean provenance) and bundles whose versions
+(`Accepted`), staples tickets onto all three bundles, and validates them. `--package`
+requires `--notarize`, zips each bundle with `ditto`, unpacks the zip and checks the
+signature and stapled ticket, then writes `SHA256SUMS-macos`. It refuses `--adhoc`, a dirty
+working tree (or `--no-build` artefacts without clean provenance) and bundles whose versions
 disagree. If auval fails, nothing is packaged.
 
 Developer-only ad hoc signature (no identity needed; not for distribution, no timestamp):
@@ -100,7 +100,7 @@ The script ends with a block like this:
 
 ```text
 Apertune macOS build receipt
-  version:   0.2.0 (source tree: 0.2.0 @ 1a2b3c4)
+  version:   0.2.1 (source tree: 0.2.1 @ 1a2b3c4)
   commit:    1a2b3c4
   dirty:     no
   built:     yes

@@ -19,8 +19,9 @@
 #   --adhoc          sign ad hoc ("-") instead of APERTUNE_SIGN_IDENTITY (dev only)
 #   --receipt FILE   also write the receipt block to FILE
 #   --package DIR    write Apertune-<version>-macOS-{AU,VST3,CLAP}.zip (ditto,
-#                    signed bundles) and SHA256SUMS-macos into DIR; needs a
-#                    Developer ID signature and a clean, committed build
+#                    signed & notarized bundles) and SHA256SUMS-macos into DIR;
+#                    requires --notarize, Developer ID signature, and a clean
+#                    committed build
 #   -h, --help       this help
 #
 # Env:
@@ -79,12 +80,23 @@ fi
 
 if [ -n "$PACKAGE_DIR" ]; then
   [ "$ADHOC" -eq 0 ] || die "--package needs a Developer ID signature; drop --adhoc"
+  [ "$DO_NOTARIZE" -eq 1 ] || die "--package requires --notarize so distributed bundles pass Gatekeeper"
   # Relative to where the script was started, not the repo root.
   case "$PACKAGE_DIR" in
     /*) ;;
     *) PACKAGE_DIR="$INVOKE_DIR/$PACKAGE_DIR" ;;
   esac
 fi
+
+AUVAL_LOG=""
+NOTARY_DIR=""
+CHECK_DIR=""
+cleanup() {
+  [ -z "$AUVAL_LOG" ] || rm -f "$AUVAL_LOG"
+  [ -z "$NOTARY_DIR" ] || rm -rf "$NOTARY_DIR"
+  [ -z "$CHECK_DIR" ] || rm -rf "$CHECK_DIR"
+}
+trap cleanup EXIT
 
 if [ "$(uname -s)" != "Darwin" ]; then
   die "this script builds and signs macOS bundles and only runs on macOS (uname: $(uname -s))"
@@ -240,19 +252,19 @@ EOF
 
 NOTARIZED="no"
 
-stapler_with_retry() {
-  local op="$1"
-  local target="$2"
+staple_with_retry() {
+  local target="$1"
   local attempt=1
-  while [ "$attempt" -le 3 ]; do
-    if xcrun stapler "$op" "$target"; then
+  local delay
+  for delay in 5 10 15 20 30 0; do
+    if xcrun stapler staple "$target" </dev/null; then
       return 0
     fi
-    if [ "$attempt" -eq 3 ]; then
+    if [ "$delay" -eq 0 ]; then
       return 1
     fi
-    printf '    stapler %s failed (attempt %d/3); retrying in 5s...\n' "$op" "$attempt" >&2
-    sleep 5
+    printf '    stapler staple failed (attempt %d/6); retrying in %ds...\n' "$attempt" "$delay" >&2
+    sleep "$delay"
     attempt=$((attempt + 1))
   done
 }
@@ -288,9 +300,9 @@ EOF
   step "Create notarization archive"
   ditto -c -k "$NOTARY_STAGE" "$NOTARY_ZIP"
 
-  step "Submit to Apple notarization service (--wait)"
+  step "Submit to Apple notarization service (--wait --timeout 30m)"
   set +e
-  notarytool_cmd submit "$NOTARY_ZIP" --wait --output-format json >"$NOTARY_JSON"
+  notarytool_cmd submit "$NOTARY_ZIP" --wait --timeout 30m --output-format json >"$NOTARY_JSON" </dev/null
   notary_rc=$?
   set -e
   cat "$NOTARY_JSON"
@@ -299,18 +311,18 @@ EOF
   if [ "$notary_rc" -ne 0 ] || ! grep -q '"status"[[:space:]]*:[[:space:]]*"Accepted"' "$NOTARY_JSON"; then
     if [ -n "$notary_id" ]; then
       step "Fetch notarization log ($notary_id)"
-      notarytool_cmd log "$notary_id" || true
+      notarytool_cmd log "$notary_id" </dev/null || true
     fi
-    rm -rf "$NOTARY_DIR"
-    die "notarization did not reach Accepted (exit $notary_rc)"
+    die "notarization did not reach Accepted (exit $notary_rc; check 'xcrun notarytool history' if interrupted)"
   fi
   rm -rf "$NOTARY_DIR"
+  NOTARY_DIR=""
 
   while IFS='|' read -r fmt subdir name _install; do
     bundle="$ARTEFACTS/$subdir/$name"
     step "Staple and validate $fmt: $bundle"
-    stapler_with_retry staple "$bundle" || die "xcrun stapler staple failed for $fmt"
-    stapler_with_retry validate "$bundle" || die "xcrun stapler validate failed for $fmt"
+    staple_with_retry "$bundle" || die "xcrun stapler staple failed for $fmt"
+    xcrun stapler validate "$bundle" </dev/null || die "xcrun stapler validate failed for $fmt"
     codesign --verify --deep --strict -R="$DEVID_REQ" "$bundle" || die "$fmt failed codesign verification after stapling"
   done <<EOF
 $BUNDLES
@@ -364,6 +376,7 @@ EOF
     AUVAL_VERDICT="FAIL (exit $auval_rc, no AU VALIDATION SUCCEEDED line)"
   fi
   rm -f "$AUVAL_LOG"
+  AUVAL_LOG=""
 fi
 
 # --- package -----------------------------------------------------------------
@@ -401,13 +414,14 @@ EOF
     ditto -x -k "$PACKAGE_DIR/$zip_name" "$CHECK_DIR/$fmt"
     codesign --verify --strict -R="$DEVID_REQ" "$CHECK_DIR/$fmt/$name" || die "$fmt bundle in $zip_name failed signature verification"
     if [ "$DO_NOTARIZE" -eq 1 ]; then
-      stapler_with_retry validate "$CHECK_DIR/$fmt/$name" || die "$fmt bundle in $zip_name failed stapler validation"
+      xcrun stapler validate "$CHECK_DIR/$fmt/$name" </dev/null || die "$fmt bundle in $zip_name failed stapler validation"
     fi
     ZIP_NAMES="$ZIP_NAMES $zip_name"
   done <<EOF
 $BUNDLES
 EOF
   rm -rf "$CHECK_DIR"
+  CHECK_DIR=""
 
   step "Write $PACKAGE_DIR/$SUMS"
   # ZIP_NAMES is unquoted on purpose: the names have no spaces.

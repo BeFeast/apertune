@@ -23,8 +23,8 @@ Tag the merged commit on `main` and push the tag:
 
 ```bash
 git fetch origin
-git tag -a v0.2.0 origin/main -m "Apertune 0.2.0"
-git push origin v0.2.0
+git tag -a v0.2.1 origin/main -m "Apertune 0.2.1"
+git push origin v0.2.1
 ```
 
 ## 3. Release workflow (CI)
@@ -93,7 +93,7 @@ only.
 
 ```bash
 export FORGEJO_TOKEN=...   # do not store it in the repository
-scripts/release-attach.sh v0.2.0 dist/macos/Apertune-0.2.0-macOS-*.zip dist/macos/SHA256SUMS-macos
+scripts/release-attach.sh v0.2.1 dist/macos/Apertune-0.2.1-macOS-*.zip dist/macos/SHA256SUMS-macos
 ```
 
 `FORGEJO_URL` (default `https://git.oklabs.uk`) and `FORGEJO_REPO` (default
@@ -113,14 +113,14 @@ shasum -a 256 -c SHA256SUMS-macos    # macOS
 
 ```bash
 mkdir -p ~/.clap ~/.vst3
-tar -xzf Apertune-0.2.0-linux-x86_64-CLAP.tar.gz -C ~/.clap
+tar -xzf Apertune-0.2.1-linux-x86_64-CLAP.tar.gz -C ~/.clap
 rm -rf ~/.vst3/Apertune.vst3
-tar -xzf Apertune-0.2.0-linux-x86_64-VST3.tar.gz -C ~/.vst3
+tar -xzf Apertune-0.2.1-linux-x86_64-VST3.tar.gz -C ~/.vst3
 ```
 
 This gives `~/.clap/Apertune.clap` and `~/.vst3/Apertune.vst3`, the per-user locations CLAP
 and VST3 hosts scan. Restart the host or rescan plug-ins (Bitwig scans these folders on start)
-and check that the plug-in reports version 0.2.0.
+and check that the plug-in reports version 0.2.1.
 
 ### macOS
 
@@ -130,9 +130,9 @@ Unpack each zip into the per-user plug-in folders, replacing older bundles:
 P="$HOME/Library/Audio/Plug-Ins"
 mkdir -p "$P/Components" "$P/VST3" "$P/CLAP"
 rm -rf "$P/Components/Apertune.component" "$P/VST3/Apertune.vst3" "$P/CLAP/Apertune.clap"
-ditto -x -k Apertune-0.2.0-macOS-AU.zip "$P/Components"
-ditto -x -k Apertune-0.2.0-macOS-VST3.zip "$P/VST3"
-ditto -x -k Apertune-0.2.0-macOS-CLAP.zip "$P/CLAP"
+ditto -x -k Apertune-0.2.1-macOS-AU.zip "$P/Components"
+ditto -x -k Apertune-0.2.1-macOS-VST3.zip "$P/VST3"
+ditto -x -k Apertune-0.2.1-macOS-CLAP.zip "$P/CLAP"
 ```
 
 Notarized release bundles (v0.2.1 and later) carry stapled Apple notarization tickets and
